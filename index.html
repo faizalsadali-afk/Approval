@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html>
 <head>
-<base target="_top">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>3D Print Design Approval</title>
@@ -54,7 +53,6 @@
 </style>
 </head>
 <body>
-<div id="demo" class="demo" hidden>Preview mode with sample data. Deployed from Apps Script, this page reads and writes the real sheet.</div>
 <div id="gate" class="gate" hidden>
   <h1>Lecturer approval</h1>
   <p style="color:var(--muted)">Enter the approver PIN.</p>
@@ -86,32 +84,35 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const LIVE = typeof google !== 'undefined' && google.script && google.script.run;
+const LIVE = true;
 let rows = [], filter = 'pending', PIN = '';
 
-// ---- server bridge (falls back to sample data outside Apps Script) ----
-const SAMPLE = [
-  {row:4,time:'21/12/2026 12:18',name:'Sample Student A',studentId:'AB12345',course:'DRM2122',instructor:'Lecturer X',
-   result:{verdict:'PASSED',file:'bracket.3mf',printer:'Bambu Lab A1',size:'105.0 × 105.0 × 26.3 mm',filament:'about 42 g PLA',code:'PRT-DEMO-0001',checked:'21/12/2026 12:18',notes:[]},approval:'',comment:''},
-  {row:3,time:'21/12/2026 12:06',name:'Sample Student A',studentId:'AB12345',course:'DRM2122',instructor:'Lecturer X',
-   result:{verdict:'PASSED WITH NOTES',file:'housing.3mf',printer:'Bambu Lab A1',size:'105.0 × 219.9 × 80.0 mm',filament:'about 77 g PLA',code:'PRT-DEMO-0002',checked:'21/12/2026 12:06',notes:['Overhangs','Wall thickness']},approval:'',comment:''},
-  {row:2,time:'18/12/2026 18:20',name:'Sample Student B',studentId:'CD67890',course:'BTD1212',instructor:'Lecturer Y',
-   result:{verdict:'PASSED',file:'keychain.3mf',printer:'Bambu Lab A1',size:'58.8 × 16.1 × 4.0 mm',filament:'about 3 g PLA',code:'PRT-DEMO-0003',checked:'18/12/2026 18:20',notes:[]},approval:'Approved',comment:''}
-];
-function call(fn, ...args){
-  return new Promise((res, rej) => {
-    if (!LIVE) {
-      if (fn==='pinRequired') return res(false);
-      if (fn==='getSubmissions') return res(JSON.parse(JSON.stringify(SAMPLE)));
-      if (fn==='setDecision'){ const r=SAMPLE.find(x=>x.row===args[1]); r.approval=args[2]; r.comment=args[3]; return setTimeout(()=>res({ok:true}),300); }
-    }
-    google.script.run.withSuccessHandler(res).withFailureHandler(e=>rej(e))[fn](...args);
-  });
+// ---- server bridge: talks to the Apps Script web app ----
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbztmwVZUoyYooEZ7TljS4BOVMa0jLF4UHOtG6gm6aijnQ1nGjppqe9JhzFaNC1hCwYDMQ/exec';
+// Inside Apps Script use google.script.run; anywhere else (GitHub Pages, a local file) call SCRIPT_URL.
+const IN_APPS_SCRIPT = typeof google !== 'undefined' && google.script && google.script.run;
+async function call(fn, ...args){
+  if (IN_APPS_SCRIPT) {
+    return new Promise((res, rej) => google.script.run.withSuccessHandler(res).withFailureHandler(rej)[fn](...args));
+  }
+  let res;
+  if (fn === 'setDecision') {
+    // text/plain avoids a CORS preflight, which Apps Script does not answer
+    res = await fetch(SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
+      body: JSON.stringify({action:'decide', pin:args[0], row:args[1], decision:args[2], comment:args[3]})});
+  } else {
+    const q = new URLSearchParams({action: fn==='pinRequired' ? 'pinRequired' : 'list', pin: args[0]||''});
+    res = await fetch(SCRIPT_URL + '?' + q);
+  }
+  const data = await res.json().catch(() => { throw new Error('Script did not return data. Check the deployment access is set to "Anyone".'); });
+  if (!data.ok) throw new Error(data.error);
+  if (fn === 'pinRequired') return data.pinRequired;
+  if (fn === 'getSubmissions') return data.rows;
+  return data;
 }
 
 // ---- startup ----
 (async function(){
-  if (!LIVE) document.getElementById('demo').hidden = false;
   PIN = sessionStorage.getItem('approverPin') || '';
   const need = await call('pinRequired');
   if (need && !PIN) { document.getElementById('gate').hidden = false; return; }
