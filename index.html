@@ -50,6 +50,15 @@
   .result{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:10px 0;font-size:13px}
   .result b{display:block;font-size:12px;color:var(--muted);font-weight:600;margin-bottom:3px}
   @media(max-width:760px){.brand{flex-wrap:wrap;justify-content:center}.brand .title{order:3;flex-basis:100%}.brand img{height:42px}.brand .logo-fk{height:46px}.brand .title h1{font-size:17px}.tabs{flex-wrap:wrap;width:100%}.tabs button{flex:1}#lect{flex:1}}
+  .body{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px;align-items:start;margin-top:12px}
+  .body dl{margin-top:0}
+  .pic{width:220px;aspect-ratio:4/3;border-radius:10px;background:#24282d;color:#9aa3ad;display:grid;place-items:center;text-align:center;font-size:12px;padding:8px;overflow:hidden;border:0;cursor:default}
+  .pic img{width:100%;height:100%;object-fit:contain;display:block}
+  button.pic{cursor:zoom-in;padding:0}
+  .lb{position:fixed;inset:0;background:rgba(10,12,15,.88);display:none;place-items:center;z-index:10;cursor:zoom-out;padding:20px}
+  .lb.on{display:grid}
+  .lb img{max-width:100%;max-height:100%;border-radius:10px}
+  @media(max-width:640px){.body{grid-template-columns:1fr}.pic{width:100%}}
 </style>
 </head>
 <body>
@@ -82,6 +91,7 @@
   <main id="list"><div class="msg">Loading…</div></main>
 </div>
 <div class="toast" id="toast"></div>
+<div class="lb" id="lb" onclick="this.classList.remove('on')"><img id="lbImg" alt="Design picture, enlarged"></div>
 
 <script>
 const LIVE = true;
@@ -101,13 +111,15 @@ async function call(fn, ...args){
     res = await fetch(SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
       body: JSON.stringify({action:'decide', pin:args[0], row:args[1], decision:args[2], comment:args[3]})});
   } else {
-    const q = new URLSearchParams({action: fn==='pinRequired' ? 'pinRequired' : 'list', pin: args[0]||''});
+    const action = fn==='pinRequired' ? 'pinRequired' : fn==='getPicture' ? 'picture' : 'list';
+    const q = new URLSearchParams({action, pin: args[0]||'', code: args[1]||''});
     res = await fetch(SCRIPT_URL + '?' + q);
   }
   const data = await res.json().catch(() => { throw new Error('Script did not return data. Check the deployment access is set to "Anyone".'); });
   if (!data.ok) throw new Error(data.error);
   if (fn === 'pinRequired') return data.pinRequired;
   if (fn === 'getSubmissions') return data.rows;
+  if (fn === 'getPicture') return data.image;
   return data;
 }
 
@@ -163,6 +175,7 @@ function render(){
   const list = document.getElementById('list');
   if (!shown.length){ list.innerHTML = '<div class="empty">'+(filter==='pending'?'Nothing waiting for approval 🎉':'No submissions here.')+'</div>'; return; }
   list.innerHTML = shown.map(card).join('');
+  loadPictures();
 }
 
 function resultLine(res){
@@ -184,7 +197,10 @@ function card(r){
       <div class="who"><b>${esc(r.name.toLowerCase())}</b><small>${esc(r.studentId)} · ${esc(r.course)} · ${esc(r.instructor)} · submitted ${esc(r.time)}</small></div>
       <div><span class="pill ${vp}">${esc(v)}</span> ${ap}</div>
     </div>
-    <dl>${f('file','File')}${f('code','Code')}${f('size','Size')}${f('filament','Filament')}${f('printer','Printer')}${f('checked','Checked')}</dl>
+    <div class="body">
+      ${r.hasPicture ? `<div class="pic" data-code="${esc(r.result.code)}">Loading picture…</div>` : '<div class="pic">No picture<br>(sent before pictures were added, or from an old checker)</div>'}
+      <dl>${f('file','File')}${f('code','Code')}${f('size','Size')}${f('filament','Filament')}${f('printer','Printer')}${f('checked','Checked')}</dl>
+    </div>
     <div class="result"><b>Result</b>${esc(resultLine(r.result))}</div>
     ${r.result.notes.length ? `<p class="notes">⚠ Notes: ${r.result.notes.map(esc).join(' · ')}</p>` : ''}
     <div class="act">
@@ -194,6 +210,29 @@ function card(r){
       ${r.approval ? `<button class="btn b-ghost" onclick="decide(${r.row},'',this)">Undo</button>` : ''}
     </div></div>`;
 }
+
+// ---- design pictures: loaded when a card scrolls into view, kept for the session ----
+const PICS = new Map();
+const picObserver = 'IntersectionObserver' in window ? new IntersectionObserver(es => es.forEach(e => {
+  if (e.isIntersecting) { picObserver.unobserve(e.target); fillPicture(e.target); }
+}), {rootMargin: '300px'}) : null;
+function loadPictures(){
+  document.querySelectorAll('.pic[data-code]').forEach(el => picObserver ? picObserver.observe(el) : fillPicture(el));
+}
+async function fillPicture(el){
+  const code = el.dataset.code;
+  try {
+    if (!PICS.has(code)) PICS.set(code, call('getPicture', PIN, code));
+    const src = await PICS.get(code);
+    if (!src) { el.textContent = 'No picture'; return; }
+    const b = document.createElement('button');
+    b.className = 'pic'; b.title = 'Click to enlarge';
+    b.innerHTML = '<img alt="3D view of the design">'; b.firstChild.src = src;
+    b.onclick = () => { document.getElementById('lbImg').src = src; document.getElementById('lb').classList.add('on'); };
+    el.replaceWith(b);
+  } catch (e) { PICS.delete(code); el.textContent = 'Picture could not load'; }
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') document.getElementById('lb').classList.remove('on'); });
 
 async function decide(rowNo, decision, btn){
   const comment = document.getElementById('c'+rowNo).value.trim();
