@@ -58,6 +58,17 @@
   .lb{position:fixed;inset:0;background:rgba(10,12,15,.88);display:none;place-items:center;z-index:10;cursor:zoom-out;padding:20px}
   .lb.on{display:grid}
   .lb img{max-width:100%;max-height:100%;border-radius:10px}
+  .rot{position:absolute;left:8px;bottom:8px;background:rgba(0,0,0,.65);color:#fff;font:600 12px/1 Inter,system-ui,sans-serif;padding:6px 9px;border-radius:999px;pointer-events:none}
+  button.pic{position:relative}
+  .v3{position:fixed;inset:0;background:#15181c;display:none;z-index:11;padding:20px}
+  .v3.on{display:flex;flex-direction:column;gap:10px}
+  .v3 .bar{display:flex;align-items:center;gap:10px;color:#e8ebee;font:14px Inter,system-ui,sans-serif}
+  .v3 .bar b{flex:1;font-weight:600}
+  .v3 .bar button{background:#2f353c;color:#fff;border:0;border-radius:8px;padding:9px 14px;font:600 14px Inter,system-ui,sans-serif;cursor:pointer}
+  .v3 .stage{flex:1;position:relative;border-radius:12px;overflow:hidden;background:#24282d;touch-action:none}
+  .v3 canvas{width:100%;height:100%;display:block}
+  .v3 .msg[hidden]{display:none}
+  .v3 .msg{position:absolute;inset:0;display:grid;place-items:center;color:#b9c0c7;font:14px Inter,system-ui,sans-serif;text-align:center;padding:20px}
   @media(max-width:640px){.body{grid-template-columns:1fr}.pic{width:100%}}
 </style>
 </head>
@@ -92,6 +103,10 @@
 </div>
 <div class="toast" id="toast"></div>
 <div class="lb" id="lb" onclick="this.classList.remove('on')"><img id="lbImg" alt="Design picture, enlarged"></div>
+<div class="v3" id="v3" role="dialog" aria-label="3D view of the design">
+  <div class="bar"><b id="v3Title">3D view</b><span>Drag to rotate · scroll or pinch to zoom · right-drag to move</span><button type="button" id="v3Reset">Reset view</button><button type="button" id="v3Close">Close ✕</button></div>
+  <div class="stage"><canvas id="v3cv"></canvas><div class="msg" id="v3msg">Loading 3D model…</div></div>
+</div>
 
 <script>
 const LIVE = true;
@@ -111,7 +126,7 @@ async function call(fn, ...args){
     res = await fetch(SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
       body: JSON.stringify({action:'decide', pin:args[0], row:args[1], decision:args[2], comment:args[3]})});
   } else {
-    const action = fn==='pinRequired' ? 'pinRequired' : fn==='getPicture' ? 'picture' : 'list';
+    const action = fn==='pinRequired' ? 'pinRequired' : fn==='getPicture' ? 'picture' : fn==='getModel' ? 'model' : 'list';
     const q = new URLSearchParams({action, pin: args[0]||'', code: args[1]||''});
     res = await fetch(SCRIPT_URL + '?' + q);
   }
@@ -120,6 +135,7 @@ async function call(fn, ...args){
   if (fn === 'pinRequired') return data.pinRequired;
   if (fn === 'getSubmissions') return data.rows;
   if (fn === 'getPicture') return data.image;
+  if (fn === 'getModel') return data.model;
   return data;
 }
 
@@ -199,7 +215,7 @@ function card(r){
       <div><span class="pill ${vp}">${esc(v)}</span> ${ap}</div>
     </div>
     <div class="body">
-      ${r.hasPicture ? `<div class="pic" data-code="${esc(r.result.code)}">Loading picture…</div>` : '<div class="pic">No picture<br>(sent before pictures were added, or from an old checker)</div>'}
+      ${r.hasPicture ? `<div class="pic" data-code="${esc(r.result.code)}" data-model="${r.hasModel ? 1 : ''}" data-name="${esc(r.name)}">Loading picture…</div>` : '<div class="pic">No picture<br>(sent before pictures were added, or from an old checker)</div>'}
       <dl>${f('file','File')}${f('code','Code')}${f('size','Size')}${f('filament','Filament')}${f('printer','Printer')}${f('checked','Checked')}</dl>
     </div>
     ${r.result.codeOnly
@@ -230,13 +246,84 @@ async function fillPicture(el){
     const src = await PICS.get(code);
     if (!src) { el.textContent = 'No picture'; return; }
     const b = document.createElement('button');
-    b.className = 'pic'; b.title = 'Click to enlarge';
-    b.innerHTML = '<img alt="3D view of the design">'; b.firstChild.src = src;
-    b.onclick = () => { document.getElementById('lbImg').src = src; document.getElementById('lb').classList.add('on'); };
+    const has3d = !!el.dataset.model;
+    b.className = 'pic'; b.title = has3d ? 'Click to rotate in 3D' : 'Click to enlarge';
+    b.innerHTML = '<img alt="3D view of the design">' + (has3d ? '<span class="rot">⟳ Rotate 3D</span>' : ''); b.firstChild.src = src;
+    b.onclick = has3d ? () => open3D(code, el.dataset.name) : () => { document.getElementById('lbImg').src = src; document.getElementById('lb').classList.add('on'); };
     el.replaceWith(b);
   } catch (e) { PICS.delete(code); el.textContent = 'Picture could not load'; }
 }
-document.addEventListener('keydown', e => { if (e.key === 'Escape') document.getElementById('lb').classList.remove('on'); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { document.getElementById('lb').classList.remove('on'); close3D(); } });
+
+// ---- rotating 3D viewer (same look as the student checker) ----
+const MODELS = new Map();
+let V = null, v3Seq = 0;
+function loadScript(src){ return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load the 3D viewer.')); document.head.appendChild(s); }); }
+async function threeReady(){
+  if (!window.THREE) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js');
+  if (!THREE.OrbitControls) await loadScript('https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js');
+}
+async function unpackModel(txt){
+  const m = String(txt || '').match(/^M1:([^:]+):(.+)$/s);
+  if (!m) throw new Error('This 3D model could not be read.');
+  const [n, sc, gz, bx, by, bz] = m[1].split(',').map(Number);
+  const bin = atob(m[2]); let bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (gz) {
+    if (!window.DecompressionStream) throw new Error('This browser is too old to open the 3D model. Use a current Chrome, Edge, Safari or Firefox.');
+    bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  }
+  const q = new Int16Array(bytes.buffer, bytes.byteOffset, Math.min(n * 9, Math.floor(bytes.byteLength / 2)));
+  const pos = new Float32Array(q.length); for (let i = 0; i < q.length; i++) pos[i] = q[i] * sc;
+  return { pos, bed: [bx || 256, by || 256, bz || 256] };
+}
+function initV3(){
+  if (V) return V;
+  const cv = document.getElementById('v3cv');
+  const R = new THREE.WebGLRenderer({canvas: cv, antialias: true}); R.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x24282d);
+  const cam = new THREE.PerspectiveCamera(38, 1, 0.5, 8000); cam.up.set(0, 0, 1);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x40464e, 0.85));
+  const dl = new THREE.DirectionalLight(0xffffff, 0.75); dl.position.set(-150, -250, 400); scene.add(dl);
+  const ctl = new THREE.OrbitControls(cam, cv);
+  const draw = () => R.render(scene, cam); ctl.addEventListener('change', draw);
+  new ResizeObserver(() => { const r = cv.parentElement.getBoundingClientRect(); if (!r.width) return; R.setSize(r.width, r.height, false); cam.aspect = r.width / Math.max(1, r.height); cam.updateProjectionMatrix(); draw(); }).observe(cv.parentElement);
+  return V = {R, scene, cam, ctl, draw, bed: null, mesh: null, dims: null};
+}
+function frameV3(){
+  if (!V || !V.dims) return;
+  const sz = Math.max(...V.dims), h = V.dims[2] / 2, d = Math.max(sz * 2.4, 90);
+  V.cam.position.set(-d * 0.55, -d * 0.8, h + d * 0.6); V.ctl.target.set(0, 0, h); V.ctl.update(); V.draw();
+}
+function showV3(model){
+  if (V.bed) V.scene.remove(V.bed);
+  if (V.mesh) { V.scene.remove(V.mesh); V.mesh.geometry.dispose(); }
+  const [px, py, pz] = model.bed, bed = new THREE.Group();
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(px, py), new THREE.MeshStandardMaterial({color: 0x3a3f46, roughness: .9})); plate.position.z = -0.05; bed.add(plate);
+  const pts = []; for (let x = -px/2; x <= px/2 + 1e-6; x += 10) pts.push(x, -py/2, 0, x, py/2, 0); for (let y = -py/2; y <= py/2 + 1e-6; y += 10) pts.push(-px/2, y, 0, px/2, y, 0);
+  const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); bed.add(new THREE.LineSegments(gg, new THREE.LineBasicMaterial({color: 0x4d545c})));
+  const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(px, py, pz)), new THREE.LineBasicMaterial({color: 0x6b7580})); box.position.z = pz / 2; bed.add(box);
+  V.scene.add(V.bed = bed);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(model.pos, 3)); g.computeVertexNormals(); g.computeBoundingBox();
+  const b = g.boundingBox; V.dims = [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z];
+  V.mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({color: 0xccd1d9, roughness: .6, metalness: 0, side: THREE.DoubleSide}));
+  V.scene.add(V.mesh); frameV3();
+}
+async function open3D(code, name){
+  const seq = ++v3Seq, msg = document.getElementById('v3msg');
+  document.getElementById('v3Title').textContent = (name ? name + ' · ' : '') + code;
+  msg.textContent = 'Loading 3D model…'; msg.hidden = false;
+  document.getElementById('v3').classList.add('on');
+  try {
+    await threeReady(); initV3();
+    if (!MODELS.has(code)) MODELS.set(code, call('getModel', PIN, code).then(unpackModel));
+    const model = await MODELS.get(code); if (seq !== v3Seq) return;
+    showV3(model); msg.hidden = true;
+  } catch (e) { MODELS.delete(code); if (seq === v3Seq) msg.textContent = e.message || 'The 3D model could not load.'; }
+}
+function close3D(){ v3Seq++; document.getElementById('v3').classList.remove('on'); }
+document.getElementById('v3Close').onclick = close3D;
+document.getElementById('v3Reset').onclick = frameV3;
 
 async function decide(rowNo, decision, btn){
   const comment = document.getElementById('c'+rowNo).value.trim();
