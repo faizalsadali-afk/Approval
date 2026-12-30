@@ -181,12 +181,13 @@ function render(){
 function resultLine(res){
   const label={file:'File',printer:'Printer',size:'Size',filament:'Filament',code:'Code',checked:'Checked'};
   const parts=[res.verdict];
-  Object.keys(res).forEach(k=>{ if(k!=='verdict'&&k!=='notes'&&res[k]) parts.push((label[k]||k)+': '+res[k]); });
-  res.notes.forEach(n=>parts.push('Note: '+n));
+  Object.keys(res).forEach(k=>{ if(!['verdict','notes','fails','codeOnly'].includes(k)&&res[k]) parts.push((label[k]||k)+': '+res[k]); });
+  (res.fails||[]).forEach(n=>parts.push('Fail: '+n));
+  (res.notes||[]).forEach(n=>parts.push('Note: '+n));
   return parts.filter(Boolean).join(' | ');
 }
 function card(r){
-  const v = r.result.verdict || '';
+  const v = r.result.verdict || (r.result.codeOnly ? 'NO RESULT' : '');
   const vp = /NOTES/i.test(v) ? 'p-warn' : /PASS/i.test(v) ? 'p-ok' : 'p-bad';
   const ap = r.approval==='Approved' ? '<span class="pill p-ok">Approved</span>'
            : r.approval==='Rejected' ? '<span class="pill p-bad">Rejected</span>'
@@ -201,7 +202,10 @@ function card(r){
       ${r.hasPicture ? `<div class="pic" data-code="${esc(r.result.code)}">Loading picture…</div>` : '<div class="pic">No picture<br>(sent before pictures were added, or from an old checker)</div>'}
       <dl>${f('file','File')}${f('code','Code')}${f('size','Size')}${f('filament','Filament')}${f('printer','Printer')}${f('checked','Checked')}</dl>
     </div>
-    <div class="result"><b>Result</b>${esc(resultLine(r.result))}</div>
+    ${r.result.codeOnly
+      ? `<div class="result"><b>Result</b>Only the check code was typed into the form, so the check result was not sent. Ask the student to submit again with the <b style="display:inline;color:inherit">Submit to lecturer</b> button in the checker.</div>`
+      : `<div class="result"><b>Result</b>${esc(resultLine(r.result))}</div>`}
+    ${(r.result.fails||[]).length ? `<p class="notes" style="color:var(--bad)">✕ Failed checks: ${r.result.fails.map(esc).join(' · ')}</p>` : ''}
     ${r.result.notes.length ? `<p class="notes">⚠ Notes: ${r.result.notes.map(esc).join(' · ')}</p>` : ''}
     <div class="act">
       <textarea id="c${r.row}" placeholder="Comment to student (optional)">${esc(r.comment)}</textarea>
