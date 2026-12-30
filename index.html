@@ -181,7 +181,7 @@ function render(){
 function resultLine(res){
   const label={file:'File',printer:'Printer',size:'Size',filament:'Filament',code:'Code',checked:'Checked'};
   const parts=[res.verdict];
-  Object.keys(res).forEach(k=>{ if(!['verdict','notes','fails','codeOnly'].includes(k)&&res[k]) parts.push((label[k]||k)+': '+res[k]); });
+  Object.keys(res).forEach(k=>{ if(!['verdict','notes','fails','codeOnly','fromChecker'].includes(k)&&res[k]) parts.push((label[k]||k)+': '+res[k]); });
   (res.fails||[]).forEach(n=>parts.push('Fail: '+n));
   (res.notes||[]).forEach(n=>parts.push('Note: '+n));
   return parts.filter(Boolean).join(' | ');
@@ -204,7 +204,7 @@ function card(r){
     </div>
     ${r.result.codeOnly
       ? `<div class="result"><b>Result</b>Only the check code was typed into the form, so the check result was not sent. Ask the student to submit again with the <b style="display:inline;color:inherit">Submit to lecturer</b> button in the checker.</div>`
-      : `<div class="result"><b>Result</b>${esc(resultLine(r.result))}</div>`}
+      : `<div class="result"><b>Result${r.result.fromChecker ? ' (from the checker: the student typed only the code in the form)' : ''}</b>${esc(resultLine(r.result))}</div>`}
     ${(r.result.fails||[]).length ? `<p class="notes" style="color:var(--bad)">✕ Failed checks: ${r.result.fails.map(esc).join(' · ')}</p>` : ''}
     ${r.result.notes.length ? `<p class="notes">⚠ Notes: ${r.result.notes.map(esc).join(' · ')}</p>` : ''}
     <div class="act">
